@@ -13,7 +13,6 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png"/>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet"/>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/intl-tel-input/17.0.8/css/intlTelInput.css"/>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.25/jspdf.plugin.autotable.min.js"></script>
 <style>
@@ -736,19 +735,21 @@ function generate(){
     tbody.innerHTML=`<tr><td colspan="6" style="padding:20px;color:var(--ink3);text-align:center;">No feasible combination found within ${MAX_UNITS} units.</td></tr>`;
   }
 
-  document.getElementById('coolDetail').innerHTML=drows([
+  const coolRows=[
     {k:'Cool-down rate q₁',v:kw(qC1)},
     {k:'Surface heat gain q₂',v:kw(qC2)},
     {k:'Solar irradiance I',v:kw(qSol)},
     {k:'Base cooling demand',v:kw(baseC)},
     {k:`Design load (×${S.toFixed(2)})`,v:kw(PC),t:true},
-  ]);
-  document.getElementById('heatDetail').innerHTML=drows([
+  ];
+  const heatRows=[
     {k:'Heat-up rate q₁',v:kw(qH1)},
     {k:'Surface heat loss q₂',v:kw(qH2)},
     {k:'Base heating demand',v:kw(baseH)},
     {k:`Design load (×${S.toFixed(2)})`,v:kw(PH),t:true},
-  ]);
+  ];
+  document.getElementById('coolDetail').innerHTML=drows(coolRows);
+  document.getElementById('heatDetail').innerHTML=drows(heatRows);
 
   document.getElementById('summaryStrip').innerHTML=`
     <div class="stat"><div class="sl">Heating load</div><div class="sv">${PH.toFixed(1)}<span class="su">kW</span></div></div>
@@ -778,6 +779,22 @@ function generate(){
     document.getElementById('featuresBlock').style.display='none';
   }
 
+  // Snapshot everything shown on screen for the PDF export
+  const PT_LABELS={skimmer:'Skimmer (SF ×1.00)',overflow:'Overflow (SF ×1.15)',infinity:'Infinity edge (SF ×1.20)'};
+  const CT_LABELS={onoff:'On-Off heat pump chiller — Wolf & Oryx Series',inverter:'Inverter heat pump chiller — Falcon Series'};
+  window.SEL_REPORT = {
+    date:new Date().toLocaleString(),
+    proj:document.getElementById('projectName').value.trim()||'—',
+    mode, ptLabel:PT_LABELS[pt]||pt, ctLabel:CT_LABELS[ct]||ct, ct,
+    A:A>0?A+' m²':'— (default 50 m² assumed)',
+    V:V>0?V+' m³':`auto-estimated (${gV(V,A).toFixed(1)} m³)`,
+    theta, sA,sI,sD, wA,wI,wD,
+    S, PH, PC, req, eff, eco,
+    coolRows, heatRows,
+    just:j.replace(/<[^>]*>/g,''),
+    features:feat||null
+  };
+
   document.getElementById('reportArea').style.display='block';
   document.getElementById('downloadBtn').style.display='inline-flex';
   document.getElementById('actionHint').textContent='Report generated.';
@@ -785,43 +802,214 @@ function generate(){
   toast('Report generated.');
 }
 
-function selDownloadPDF(){
-  const proj=document.getElementById('projectName').value.trim()||'Pool-Project';
+async function selDownloadPDF(){
+  const R=window.SEL_REPORT;
+  if(!R){ toast('Generate a report first.'); return; }
   toast('Preparing PDF…');
   const btn=document.getElementById('downloadBtn');
   btn.textContent='Preparing…';btn.style.opacity='0.5';btn.style.pointerEvents='none';
+  try{
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({unit:'mm',format:'a4'});
+    const hasFonts = await ensureFonts(doc);
+    const SERIF = hasFonts?'Playfair':'helvetica';
+    const SANS = hasFonts?'Inter':'helvetica';
+    const W=210, MARGIN=16, MAXW=W-MARGIN*2;
+    const TEAL=[18,74,92], INK=[35,35,35], GRAY=[92,92,92];
+    let y;
 
-  const wrap=document.createElement('div');
-  wrap.dataset.theme='light';
-  wrap.style.cssText='width:100%;font-family:Arial,Helvetica,sans-serif;color:#0d0d0d;background:#fff;';
-  wrap.innerHTML=`
-    <div style="border-bottom:1px solid #e0e0e0;padding:28px 36px 24px;margin-bottom:32px;display:flex;justify-content:space-between;align-items:flex-end;">
-      <div>
-        <img src="logo.png" style="width:34px;height:34px;margin-bottom:8px;" onerror="this.style.display='none'"/>
-        <div style="font-size:10px;color:#999;letter-spacing:1px;text-transform:uppercase;margin-bottom:8px;font-family:monospace;">Aguaman Equipment Trading LLC</div>
-        <div style="font-size:20px;font-weight:400;">Pool Heat Pump Selection Report</div>
-        <div style="font-size:12px;color:#999;margin-top:4px;">${document.getElementById('chillerType').value==='inverter'?'Falcon Inverter Series':'Wolf &amp; Oryx Series'}</div>
-      </div>
-      <div style="text-align:right;font-size:11px;color:#999;font-family:monospace;">
-        ${new Date().toLocaleString()}<br>
-        <b style="color:#0d0d0d;">${document.getElementById('projectName').value.trim()||'—'}</b>
-      </div>
-    </div>
-    <div style="padding:0 36px 36px;">${document.getElementById('reportArea').innerHTML}</div>`;
-  wrap.querySelectorAll('button,.btn').forEach(e=>e.remove());
+    function pageBreak(need){ if(y+need>282){ doc.addPage(); y=20; } }
+    function heading(t){
+      pageBreak(14);
+      doc.setFont(SANS,'bold'); doc.setFontSize(10); doc.setTextColor(...TEAL);
+      doc.text(t.toUpperCase(), MARGIN, y);
+      doc.setDrawColor(...TEAL); doc.setLineWidth(0.35);
+      doc.line(MARGIN, y+1.8, MARGIN+MAXW, y+1.8);
+      y+=7.5;
+    }
+    function kvRows(rows, labelW){
+      labelW=labelW||58;
+      doc.setFontSize(8.6);
+      rows.forEach((r,i)=>{
+        const vLines=doc.splitTextToSize(String(r[1]??'—'), MAXW-labelW-4);
+        const h=Math.max(6.2, vLines.length*4+2.2);
+        pageBreak(h+2);
+        if(i%2===0){ doc.setFillColor(241,246,248); doc.rect(MARGIN,y-4.1,MAXW,h,'F'); }
+        doc.setFont(SANS,'bold'); doc.setTextColor(...INK);
+        doc.text(r[0],MARGIN+2,y);
+        doc.setFont(SANS,'normal'); doc.setTextColor(...GRAY);
+        doc.text(vLines,MARGIN+labelW,y);
+        y+=h;
+      });
+      y+=4;
+    }
+    function para(t,size){
+      doc.setFont(SANS,'normal'); doc.setFontSize(size||8.6); doc.setTextColor(...GRAY);
+      const lines=doc.splitTextToSize(t,MAXW);
+      pageBreak(lines.length*3.9+4);
+      doc.text(lines,MARGIN,y);
+      y+=lines.length*3.9+4;
+    }
 
-  document.body.appendChild(wrap);
-  html2pdf().set({
-    margin:[0,0],
-    filename:`Aguaman-${proj.replace(/\s+/g,'-')}.pdf`,
-    html2canvas:{scale:2,useCORS:true,backgroundColor:'#ffffff'},
-    jsPDF:{unit:'in',format:'a4',orientation:'portrait'}
-  }).from(wrap).save().then(()=>{
-    document.body.removeChild(wrap);
-    btn.textContent='Download PDF';
-    btn.style.opacity='1';btn.style.pointerEvents='auto';
+    // ---- Header ----
+    y=14;
+    const logo=await logoDataURL();
+    if(logo){ try{ doc.addImage(logo,'PNG',MARGIN,y-2,16,16,undefined,'FAST'); }catch(e){} }
+    doc.setFont(SERIF,'bold'); doc.setFontSize(17); doc.setTextColor(...TEAL);
+    doc.text('Pool Heat Pump Selection Report',MARGIN+21,y+5);
+    doc.setFont(SANS,'normal'); doc.setFontSize(8); doc.setTextColor(...GRAY);
+    doc.text(R.ct==='inverter'?'Falcon Inverter Series':'Wolf & Oryx Series',MARGIN+21,y+10.5);
+    doc.text(R.date,W-MARGIN,y+2,{align:'right'});
+    doc.setFont(SANS,'bold'); doc.setTextColor(...INK);
+    doc.text(String(R.proj),W-MARGIN,y+7,{align:'right'});
+    y+=20;
+    doc.setDrawColor(...TEAL); doc.setLineWidth(0.6); doc.line(MARGIN,y,MARGIN+MAXW,y);
+    y+=8;
+
+    // ---- 1. Input parameters ----
+    heading('Input Parameters');
+    kvRows([
+      ['Project', R.proj],
+      ['Selection priority', R.mode==='cooling'?'Cooling':'Heating'],
+      ['Pool type', R.ptLabel],
+      ['Chiller type', R.ctLabel],
+      ['Surface area A', R.A],
+      ['Volume V', R.V],
+      ['Initial period Θ', R.theta+' hours'],
+      ['Summer temperatures', `Ambient ${R.sA} °C  ·  Incoming ${R.sI} °C  ·  Desired ${R.sD} °C`],
+      ['Winter temperatures', `Ambient ${R.wA} °C  ·  Incoming ${R.wI} °C  ·  Desired ${R.wD} °C`]
+    ]);
+
+    // ---- 2. Recommended selection ----
+    heading('Recommended Selection');
+    if(R.eff){
+      const lbl=R.eff.models.map(m=>`${m.units}×${m.Model}`).join(' + ');
+      pageBreak(16);
+      doc.setFont(SANS,'bold'); doc.setFontSize(15); doc.setTextColor(...TEAL);
+      doc.text(lbl,MARGIN,y+1); y+=8;
+      doc.setFont(SANS,'normal'); doc.setFontSize(8.8); doc.setTextColor(...GRAY);
+      doc.text(`Total capacity ${kw(R.eff.total)}   ·   Coverage ${pct((R.eff.total/R.req)*100)}   ·   Priority: ${R.mode==='cooling'?'Cooling':'Heating'}   ·   Type: ${R.ct==='inverter'?'Inverter':'On-Off'}`,MARGIN,y);
+      y+=8;
+    } else {
+      para('No feasible combination found within '+MAX_UNITS+' units.');
+    }
+
+    // ---- 3. Configuration options ----
+    heading('Configuration Options');
+    const cols=[22,48,24,13,21,50], cx=[];
+    cols.reduce((a,c,i)=>{cx[i]=a;return a+c;},MARGIN);
+    const heads=['Option','Configuration','Capacity','Units','Coverage','Note'];
+    pageBreak(10);
+    doc.setFont(SANS,'bold'); doc.setFontSize(7.6); doc.setTextColor(...TEAL);
+    heads.forEach((h,i)=>doc.text(h.toUpperCase(),cx[i]+1.5,y));
+    y+=2; doc.setDrawColor(200,210,215); doc.setLineWidth(0.25); doc.line(MARGIN,y,MARGIN+MAXW,y); y+=5;
+    function optRow(tag,tagColor,bgColor,cfg,cap,units,cov,note){
+      doc.setFontSize(8.2);
+      const noteLines=doc.splitTextToSize(note,cols[5]-3);
+      const cfgLines=doc.splitTextToSize(cfg,cols[1]-3);
+      const h=Math.max(8,(Math.max(noteLines.length,cfgLines.length))*3.8+3);
+      pageBreak(h+2);
+      doc.setFillColor(...bgColor); doc.rect(MARGIN,y-4,MAXW,h,'F');
+      doc.setFillColor(...tagColor); doc.rect(MARGIN,y-4,1.4,h,'F');
+      doc.setFont(SANS,'bold'); doc.setTextColor(...tagColor); doc.text(tag,cx[0]+3,y);
+      doc.setFont(SANS,'bold'); doc.setTextColor(...INK); doc.text(cfgLines,cx[1]+1.5,y);
+      doc.setFont(SANS,'normal'); doc.setTextColor(...GRAY);
+      doc.text(cap,cx[2]+1.5,y); doc.text(String(units),cx[3]+1.5,y); doc.text(cov,cx[4]+1.5,y);
+      doc.text(noteLines,cx[5]+1.5,y);
+      y+=h+1.5;
+    }
+    if(R.eff){
+      optRow('Efficient',[22,101,52],[224,242,231],
+        R.eff.models.map(m=>`${m.units}×${m.Model}`).join(' + '),
+        kw(R.eff.total),R.eff.units,pct((R.eff.total/R.req)*100),
+        'Fewest units, minimal hydraulic connections.');
+    }
+    if(R.eco){
+      optRow('Economical',[138,106,26],[250,240,205],
+        R.eco.models.map(m=>`${m.units}×${m.Model}`).join(' + '),
+        kw(R.eco.total),R.eco.units,pct((R.eco.total/R.req)*100),
+        R.eco.total>=R.req?'Near-exact match (±10 kW).':'Slightly undersized within tolerance.');
+    }
+    y+=4;
+
+    // ---- 4. Calculation detail (two columns) ----
+    heading('Calculation Detail');
+    const colW=(MAXW-10)/2, lx=MARGIN, rx=MARGIN+colW+10;
+    const maxRows=Math.max(R.coolRows.length,R.heatRows.length);
+    pageBreak(maxRows*5.6+14);
+    doc.setFont(SANS,'bold'); doc.setFontSize(7.8); doc.setTextColor(...TEAL);
+    doc.text('SUMMER — COOLING',lx,y); doc.text('WINTER — HEATING',rx,y);
+    y+=5.5;
+    const y0=y;
+    function detailCol(rows,x){
+      let yy=y0;
+      doc.setFontSize(8.4);
+      rows.forEach(r=>{
+        doc.setFont(SANS,r.t?'bold':'normal'); doc.setTextColor(...(r.t?INK:GRAY));
+        doc.text(r.k,x,yy);
+        doc.setFont(SANS,'bold'); doc.setTextColor(...(r.t?TEAL:INK));
+        doc.text(r.v,x+colW,yy,{align:'right'});
+        doc.setDrawColor(228,233,236); doc.setLineWidth(0.2); doc.line(x,yy+1.6,x+colW,yy+1.6);
+        yy+=5.6;
+      });
+      return yy;
+    }
+    y=Math.max(detailCol(R.coolRows,lx),detailCol(R.heatRows,rx))+4;
+
+    // ---- 5. Design loads ----
+    heading('Design Loads');
+    pageBreak(20);
+    const stats=[['Heating load',R.PH.toFixed(1)+' kW'],['Cooling load',R.PC.toFixed(1)+' kW'],['Period Θ',R.theta+' hr'],['Safety factor','×'+R.S.toFixed(2)]];
+    const sw2=(MAXW-12)/4;
+    stats.forEach((s,i)=>{
+      const x=MARGIN+i*(sw2+4);
+      doc.setFillColor(241,246,248); doc.roundedRect(x,y-4,sw2,15,2,2,'F');
+      doc.setFont(SANS,'normal'); doc.setFontSize(7.6); doc.setTextColor(...GRAY);
+      doc.text(s[0],x+3,y+0.5);
+      doc.setFont(SANS,'bold'); doc.setFontSize(11); doc.setTextColor(...TEAL);
+      doc.text(s[1],x+3,y+7);
+    });
+    y+=18;
+
+    // ---- 6. Justification ----
+    heading('Engineering Justification');
+    para(R.just);
+
+    // ---- 7. Key features ----
+    if(R.features){
+      heading('Key Features — '+R.features.label);
+      doc.setFontSize(8.4);
+      R.features.items.forEach(f=>{
+        pageBreak(6);
+        doc.setFillColor(...TEAL); doc.circle(MARGIN+1.4,y-1,0.8,'F');
+        doc.setFont(SANS,'normal'); doc.setTextColor(...GRAY);
+        doc.text(f,MARGIN+5,y);
+        y+=5.4;
+      });
+      y+=4;
+    }
+
+    // ---- 8. Disclaimer ----
+    heading('Disclaimer');
+    para('This output is a preliminary selection aid. Final specification must be confirmed with an Aguaman engineer to account for site conditions, piping layout, and control strategy.');
+
+    // ---- page footers ----
+    const pages=doc.getNumberOfPages();
+    for(let p=1;p<=pages;p++){
+      doc.setPage(p);
+      doc.setFont(SANS,'normal'); doc.setFontSize(7.2); doc.setTextColor(150,150,150);
+      doc.text('Aguaman Equipment Trading LLC  ·  www.aguamaneq.com',MARGIN,291);
+      doc.text(`Page ${p} of ${pages}`,W-MARGIN,291,{align:'right'});
+    }
+
+    const projFile=(document.getElementById('projectName').value.trim()||'Pool-Project').replace(/\s+/g,'-');
+    doc.save(`Aguaman-${projFile}-Selection-Report.pdf`);
     toast('PDF downloaded.');
-  });
+  }catch(err){
+    toast('PDF generation failed. Please try again.');
+  }
+  btn.textContent='Download PDF';
+  btn.style.opacity='1';btn.style.pointerEvents='auto';
 }
 
 /* ================================================================
