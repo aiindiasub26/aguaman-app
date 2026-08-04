@@ -1,5 +1,5 @@
 /* Aguaman Engineering Suite — service worker */
-const CACHE = 'aguaman-v2';
+const CACHE = 'aguaman-v3';
 const SHELL = [
   './',
   './index.html',
