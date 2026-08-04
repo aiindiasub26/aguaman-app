@@ -1,12 +1,17 @@
 /* Aguaman Engineering Suite — service worker */
-const CACHE = 'aguaman-v3';
+const CACHE = 'aguaman-v5';
 const SHELL = [
   './',
   './index.html',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png',
-  './apple-touch-icon.png'
+  './apple-touch-icon.png',
+  './logo.png',
+  './seal.png',
+  './inter-regular.ttf',
+  './inter-bold.ttf',
+  './playfair-bold.ttf'
 ];
 
 self.addEventListener('install', (e) => {

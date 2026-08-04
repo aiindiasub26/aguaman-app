@@ -280,7 +280,7 @@ select option{background:var(--bg2);color:var(--ink)}
 
   <header class="app-header">
     <div class="logo-mark">
-      <svg viewBox="0 0 24 24" fill="none"><path d="M12 2.7c3.4 4.4 6.5 8 6.5 12A6.5 6.5 0 0 1 5.5 14.7c0-4 3.1-7.6 6.5-12Z" fill="#fff"/></svg>
+      <img src="logo.png" alt="Aguaman" style="width:24px;height:24px;filter:brightness(0) invert(1);" onerror="this.style.display='none'"/>
     </div>
     <div>
       <div class="brand-name">Aguaman</div>
@@ -797,6 +797,7 @@ function selDownloadPDF(){
   wrap.innerHTML=`
     <div style="border-bottom:1px solid #e0e0e0;padding:28px 36px 24px;margin-bottom:32px;display:flex;justify-content:space-between;align-items:flex-end;">
       <div>
+        <img src="logo.png" style="width:34px;height:34px;margin-bottom:8px;" onerror="this.style.display='none'"/>
         <div style="font-size:10px;color:#999;letter-spacing:1px;text-transform:uppercase;margin-bottom:8px;font-family:monospace;">Aguaman Equipment LLC</div>
         <div style="font-size:20px;font-weight:400;">Pool Heat Pump Selection Report</div>
         <div style="font-size:12px;color:#999;margin-top:4px;">${document.getElementById('chillerType').value==='inverter'?'Falcon Inverter Series':'Wolf &amp; Oryx Series'}</div>
@@ -956,15 +957,46 @@ const AIRTABLE = {
     k4: '53b0b4ecfeb8a0d98a166db43eb9',
     get token(){ return this.k1 + '.' + this.k2 + this.k3 + this.k4; }
 };
-/* Default warranty period per product (months) — editable in the form for extended warranties */
+/* Primary-system warranty period per product (months) — editable in the form for extended warranties */
 const WARRANTY_DEFAULTS = {
     'Heat Pump': 12,
     'Water Chiller': 12,
-    'Solar Water Heater': 12,
+    'Solar Water Heater': 60,
     'Pool Pump': 12,
     'Filtration System': 12,
-    'Calorifier / Buffer Tank': 12
+    'Calorifier / Buffer Tank': 60
 };
+/* Component-level coverage printed on the certificate (official wording) */
+const WARRANTY_COVERAGE = {
+    'Heat Pump': [
+        ['Complete Machine','1 (One) Year from the warranty start date.'],
+        ['Compressor and Heat Exchanger','An extended warranty of 3 (Three) Years.']
+    ],
+    'Water Chiller': [
+        ['Complete Machine','1 (One) Year from the warranty start date.'],
+        ['Compressor and Heat Exchanger','An extended warranty of 3 (Three) Years.']
+    ],
+    'Solar Water Heater': [
+        ['Complete System','5 (Five) Years conditional warranty.'],
+        ['Electrical Components','1 (One) Year from the warranty start date.']
+    ],
+    'Pool Pump': [
+        ['Complete Unit','1 (One) Year from the warranty start date.']
+    ],
+    'Filtration System': [
+        ['Complete System','1 (One) Year from the warranty start date.']
+    ],
+    'Calorifier / Buffer Tank': [
+        ['Complete Unit','5 (Five) Years conditional warranty.']
+    ]
+};
+const WARRANTY_EXCLUSIONS = [
+    ['Improper Use, Installation, or Maintenance','This includes faulty installation or re-installation, shifting of the unit, inadequate ventilation, operation outside design limits (e.g., resetting of temperature beyond design limits), or lack of periodic maintenance.'],
+    ['Unauthorized Service or Tampering','Unauthorized repairs, modifications, or tampering of the unit, and improper handling by persons other than qualified technicians.'],
+    ['External and Environmental Factors','Failures arising from faulty power supply, overloading, power surges, environmental disasters, or use in corrosive environments (including high-chlorine water, salt-water spray, or extreme chemical concentrations, unless otherwise specified).'],
+    ['Product-Specific Misuse','Operating domestic water pumps with water containing solid waste (coverage is limited to clear water applications), or failure to perform annual replacement of the magnesium anode for solar water heaters, calorifiers, and buffer tanks.'],
+    ['General Exclusions','Normal wear and tear, or unauthorized modifications to this document.']
+];
 document.querySelector('[name="productCategory"]').addEventListener('change', e => {
     document.getElementById('warrantyMonths').value = WARRANTY_DEFAULTS[e.target.value] || 12;
 });
@@ -987,69 +1019,135 @@ function fmtDate(d){
     return d.toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'});
 }
 
-async function logoDataURL(){
+async function assetDataURL(url){
     try{
-        const r = await fetch('icon-512.png');
+        const r = await fetch(url);
         const b = await r.blob();
         return await new Promise(res=>{const fr=new FileReader();fr.onload=()=>res(fr.result);fr.readAsDataURL(b);});
     }catch(e){ return null; }
+}
+const logoDataURL = ()=>assetDataURL('logo.png');
+const sealDataURL = ()=>assetDataURL('seal.png');
+
+async function ensureFonts(doc){
+    if(!ensureFonts.cache){
+        const b64 = async u => { const d = await assetDataURL(u); return d ? d.split(',')[1] : null; };
+        ensureFonts.cache = Promise.all([b64('inter-regular.ttf'), b64('inter-bold.ttf'), b64('playfair-bold.ttf')]);
+    }
+    const [ir, ib, pb] = await ensureFonts.cache;
+    if(!ir || !ib || !pb) return false;
+    doc.addFileToVFS('Inter-Regular.ttf', ir);  doc.addFont('Inter-Regular.ttf','Inter','normal');
+    doc.addFileToVFS('Inter-Bold.ttf', ib);     doc.addFont('Inter-Bold.ttf','Inter','bold');
+    doc.addFileToVFS('Playfair-Bold.ttf', pb);  doc.addFont('Playfair-Bold.ttf','Playfair','bold');
+    return true;
+}
+
+function coverageLines(d){
+    const cov = (WARRANTY_COVERAGE[d.productCategory]||[]).map(c=>[c[0],c[1]]);
+    const def = WARRANTY_DEFAULTS[d.productCategory]||12;
+    if(cov.length && d.months !== def){
+        cov[0] = [cov[0][0], `${d.months} Months from the warranty start date (extended warranty).`];
+    }
+    cov.push(['Transportation Costs','All expenses related to the return or transportation of defective material shall be borne by the buyer.']);
+    return cov;
 }
 
 async function generateCertificate(d){
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({unit:'mm',format:'a4'});
-    const W = 210;
+    const hasFonts = await ensureFonts(doc);
+    const SERIF = hasFonts ? 'Playfair' : 'helvetica';
+    const SANS  = hasFonts ? 'Inter' : 'helvetica';
+    const W = 210, MARGIN = 18, MAXW = W - MARGIN*2;
+    const TEAL = [18,74,92], INK = [35,35,35], GRAY = [92,92,92];
+    let y;
 
-    // border
-    doc.setDrawColor(13,96,112); doc.setLineWidth(1.2); doc.rect(10,10,W-20,277);
-    doc.setLineWidth(0.3); doc.rect(13,13,W-26,271);
+    function heading(t){
+        doc.setFont(SANS,'bold'); doc.setFontSize(10.5); doc.setTextColor(...TEAL);
+        doc.text(t.toUpperCase(), MARGIN, y);
+        doc.setDrawColor(...TEAL); doc.setLineWidth(0.35);
+        doc.line(MARGIN, y+1.8, MARGIN+MAXW, y+1.8);
+        y += 7;
+    }
+    function para(t, size, lh){
+        size = size||8.3; lh = lh||3.7;
+        doc.setFont(SANS,'normal'); doc.setFontSize(size); doc.setTextColor(...GRAY);
+        const lines = doc.splitTextToSize(t, MAXW);
+        doc.text(lines, MARGIN, y);
+        y += lines.length*lh + 2.4;
+    }
+    function bullet(label, text){
+        doc.setFontSize(8.1);
+        const wrapped = doc.splitTextToSize(text, MAXW - 7);
+        doc.setFillColor(...TEAL); doc.circle(MARGIN+1.4, y-1, 0.8, 'F');
+        doc.setFont(SANS,'bold'); doc.setTextColor(...INK);
+        doc.text(label + ':', MARGIN+5, y);
+        y += 3.6;
+        doc.setFont(SANS,'normal'); doc.setTextColor(...GRAY);
+        doc.text(wrapped, MARGIN+5, y);
+        y += wrapped.length*3.5 + 2.2;
+    }
 
-    // logo
+    // ---- Header: logo + Playfair title ----
     const logo = await logoDataURL();
-    if(logo){ try{ doc.addImage(logo,'PNG',W/2-11,20,22,22); }catch(e){} }
+    y = 12;
+    if(logo){ try{ doc.addImage(logo,'PNG',W/2-9.5,y,19,19,undefined,'FAST'); }catch(e){} }
+    y += 26;
+    doc.setFont(SERIF,'bold'); doc.setFontSize(24); doc.setTextColor(...TEAL);
+    doc.text('Warranty Certificate', W/2, y, {align:'center'});
+    y += 8;
+    doc.setFont(SANS,'normal'); doc.setFontSize(8.3); doc.setTextColor(...GRAY);
+    { const intro = doc.splitTextToSize('This document confirms the comprehensive warranty for your Aguaman premium water management equipment. We ensure client trust through high-quality materials, sustainable European technology, and support for our heat pumps, chillers, solar heaters, and pumps.', MAXW-10);
+      doc.text(intro, W/2, y, {align:'center'});
+      y += intro.length*3.7 + 5; }
 
-    doc.setFont('helvetica','bold'); doc.setFontSize(16); doc.setTextColor(20,20,20);
-    doc.text('AGUAMAN EQUIPMENT LLC',W/2,52,{align:'center'});
-    doc.setFontSize(22); doc.setTextColor(13,96,112);
-    doc.text('WARRANTY CERTIFICATE',W/2,64,{align:'center'});
-    doc.setDrawColor(13,96,112); doc.setLineWidth(0.5); doc.line(60,68,W-60,68);
-
-    doc.setFont('helvetica','normal'); doc.setFontSize(10.5); doc.setTextColor(60,60,60);
-    doc.text('This certifies that the product described below is registered and covered under the',W/2,78,{align:'center'});
-    doc.text(`Aguaman manufacturer warranty for a period of ${d.months} months from the date of installation.`,W/2,84,{align:'center'});
-
+    // ---- Registration Details ----
+    heading('Registration Details');
     const rows = [
         ['Certificate No.', d.certId],
-        ['Customer', d.fullName],
+        ['Registered Owner', d.fullName],
         ['Product Category', d.productCategory],
         ['Serial Number', d.serialNumber],
         ['Installation Date', fmtDate(new Date(d.installDate))],
-        ['Warranty Period', `${d.months} months`],
-        ['Warranty Valid Until', fmtDate(warrantyEnd(d.installDate, d.months))],
-        ['Distributor / Dealer', d.distributor],
-        ['Authorized Installer', d.installer],
-        ['Installation Site', `${d.installAddress}, ${d.city}, ${d.country}`],
-        ['Reference Document', `${d.docType} — ${d.docNumber}`]
+        ['Document Reference', `${d.docType} — ${d.docNumber}`],
+        ['Warranty Valid Until', fmtDate(warrantyEnd(d.installDate, d.months))]
     ];
-    let y = 98;
-    doc.setFontSize(10);
-    rows.forEach(r=>{
-        doc.setFont('helvetica','bold'); doc.setTextColor(20,20,20);
-        doc.text(r[0],28,y);
-        doc.setFont('helvetica','normal'); doc.setTextColor(60,60,60);
-        doc.text(doc.splitTextToSize(String(r[1]||'—'),105),88,y);
-        doc.setDrawColor(225,225,225); doc.setLineWidth(0.2); doc.line(28,y+3,W-28,y+3);
-        y += 12;
+    doc.setFontSize(8.4);
+    rows.forEach((r,i)=>{
+        if(i%2===0){ doc.setFillColor(241,246,248); doc.rect(MARGIN, y-4, MAXW, 6.1, 'F'); }
+        doc.setFont(SANS,'bold'); doc.setTextColor(...INK);
+        doc.text(r[0], MARGIN+2, y);
+        doc.setFont(SANS,'normal'); doc.setTextColor(...GRAY);
+        doc.text(String(r[1]||'—'), MARGIN+58, y);
+        y += 6.1;
     });
+    y += 4.5;
 
-    doc.setDrawColor(120,120,120); doc.setLineWidth(0.3);
-    doc.line(28,y+22,80,y+22); doc.line(W-80,y+22,W-28,y+22);
-    doc.setFontSize(9); doc.setTextColor(90,90,90);
-    doc.text('Customer Signature',28,y+27); doc.text('Authorized Signatory',W-80,y+27);
+    // ---- Terms and Conditions ----
+    heading('Terms and Conditions');
+    para('The manufacturer warrants that the product is free from defects in materials and workmanship under normal use for the specific durations listed below. This warranty is valid globally and covers the essential components of Aguaman heat pumps, chillers, and pumps.');
+    coverageLines(d).forEach(c=>bullet(c[0], c[1]));
+    y += 1.5;
 
-    doc.setFontSize(8); doc.setTextColor(120,120,120);
-    doc.text(doc.splitTextToSize('Terms: This warranty covers manufacturing defects under normal operating conditions. It excludes damage from improper installation, misuse, scale/corrosion due to unbalanced water chemistry, or unauthorized repair. Warranty claims require this certificate and the referenced purchase document. Registered via Aguaman Engineering Suite.',W-56),28,y+38);
-    doc.text('www.aguamaneq.com',W/2,283,{align:'center'});
+    // ---- Warranty Exclusions ----
+    heading('Warranty Exclusions');
+    para('This warranty does not cover damages resulting from:', 8.3, 3.6);
+    WARRANTY_EXCLUSIONS.forEach(x=>bullet(x[0], x[1]));
+
+    // ---- Seal + certification block (fixed near bottom) ----
+    const sealSize = 34;
+    const sealY = Math.max(y+2, 249);
+    const seal = await sealDataURL();
+    if(seal){ try{ doc.addImage(seal,'PNG',MARGIN+4,sealY,sealSize,sealSize,undefined,'FAST'); }catch(e){} }
+    const col2 = MARGIN + 68;
+    doc.setFont(SANS,'bold'); doc.setFontSize(8.6); doc.setTextColor(...INK);
+    doc.text('Certified by Aguaman Equipment LLC', col2, sealY+11);
+    doc.setFont(SANS,'normal'); doc.setFontSize(8.2); doc.setTextColor(...GRAY);
+    doc.text(`Date of Certification: ${fmtDate(new Date(d.installDate))}`, col2, sealY+17);
+    doc.text(`Location of Issue: ${d.city}, ${d.country}`, col2, sealY+22.5);
+
+    doc.setFont(SANS,'normal'); doc.setFontSize(7.4); doc.setTextColor(150,150,150);
+    doc.text('Aguaman Equipment LLC  ·  www.aguamaneq.com  ·  Registered via Aguaman Engineering Suite', W/2, 291, {align:'center'});
 
     doc.save(`${d.certId}-Warranty-Certificate.pdf`);
 }
@@ -1087,6 +1185,7 @@ wForm.addEventListener('submit', async e => {
                 'Installation Date': d.installDate, 'Installer': d.installer,
                 'Warranty Months': d.months,
                 'Warranty Valid Until': warrantyEnd(d.installDate, d.months).toISOString().slice(0,10),
+                'Warranty Coverage': coverageLines(d).map(c=>`${c[0]}: ${c[1]}`).join('\n'),
                 'Status': 'Active', 'Source': 'App'
             }}], typecast:true })
         });
